@@ -149,7 +149,7 @@ def _game_catalog() -> gamedata.Catalog:
 @st.cache_resource(show_spinner=False)
 def _game_version() -> str:
     version = _game_catalog().version
-    return version or "14.5.5"
+    return version or "14.5.6"
 
 
 # --------------------------------------------------------------------------- #

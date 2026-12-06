@@ -300,6 +300,9 @@ PET_STATS: dict[str, tuple[str, str, str]] = {
     "Fireball": ("float", "Fireball damage", "火球伤害"),
     "Hunger": ("float", "Hunger", "饥饿"),
     "LastRegen": ("float", "Last regen timestamp", "上次回复时间"),
+    # 14.5.6 起宠物死亡后写复活时间：PetExperience.SetReviveTime 用
+    # CharPrefs.SetString 存 ISO 8601 文本，复活时 DeleteKey。
+    "ReviveAt": ("str", "Revive at", "复活时间"),
 }
 
 #: 储物槽位容量（用于越界检查）
