@@ -90,8 +90,6 @@ def _card(doc: SaveDoc, op: str, title_key: str, desc_key: str) -> None:
             st.session_state.nav = "save"
             st.rerun()
 
-    _after(doc)
-
 
 def _plan(doc: SaveDoc, op: str, skill_mode: str = reset_mod.SKILL_CLAMP,
           sync_quest_recipes: bool = False, catalog=None):

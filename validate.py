@@ -78,8 +78,13 @@ def validate(doc: SaveDoc, catalog=None) -> list[Issue]:
             add(Issue("W_UNKNOWN", WARN, key, line))
         else:
             if actual != spec.kind:
-                add(Issue("E_TYPE", ERROR, key, line,
-                          {"expected": spec.kind, "actual": actual}))
+                if spec.guessed:
+                    # 规格是推断出来的（模组新增的宠物属性等）：只提示，不阻断保存。
+                    add(Issue("W_TYPE_GUESS", WARN, key, line,
+                              {"expected": spec.kind, "actual": actual}))
+                else:
+                    add(Issue("E_TYPE", ERROR, key, line,
+                              {"expected": spec.kind, "actual": actual}))
             elif spec.kind == "float" and not math.isfinite(float(value)):
                 add(Issue("E_FLOAT_SPECIAL", ERROR, key, line, {"value": repr(value)}))
             elif spec.kind == "int" and not (_INT32_MIN <= int(value) <= _INT32_MAX):
@@ -102,6 +107,7 @@ def validate(doc: SaveDoc, catalog=None) -> list[Issue]:
     issues.extend(_check_identity(doc))
     issues.extend(_check_dates(doc))
     issues.extend(_check_quest_catalog(doc, catalog))
+    issues.extend(_check_quest_flow(doc, catalog))
     issues.extend(_check_questline(doc))
 
     issues.sort(key=Issue.sort_key)
@@ -143,6 +149,18 @@ def _check_quest_catalog(doc: SaveDoc, catalog) -> list[Issue]:
     return out
 
 
+def _check_quest_flow(doc: SaveDoc, catalog) -> list[Issue]:
+    """任务进度是否会让主线卡住或让重赛挑战无法触发。"""
+    if catalog is None or catalog.error:
+        return []
+    import questops
+    out: list[Issue] = []
+    for item in questops.audit_quests(doc.values, catalog):
+        line = doc.line_of(item.key) if item.key in doc.values else 0
+        out.append(Issue(item.code, WARN, item.key, line, dict(item.params)))
+    return out
+
+
 def _check_questline(doc: SaveDoc) -> list[Issue]:
     """任务线设置与现存键族不一致时提示；游戏只加载当前任务线那套键。"""
     line = schema.quest_line(doc.get(schema.QUEST_LINE_KEY, 0))
@@ -164,6 +182,9 @@ def _check_questline(doc: SaveDoc) -> list[Issue]:
 
 def value_is_invalid_step(value: Any, quest) -> bool:
     valid = set(quest.steps) | {"#end", "#end_dark_side"}
+    # 游戏给每个动作型步骤（killstep/collectstep/…）额外生成一个 `<id>~end` 收尾步骤，
+    # 存档里存的就是这个 id；只认 XML 里的 id 会把它误报成未定义步骤。
+    valid |= {f"{step}~end" for step in getattr(quest, "finish_steps", ())}
     return not isinstance(value, str) or value not in valid
 
 

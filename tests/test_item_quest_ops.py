@@ -166,25 +166,29 @@ def test_sync() -> None:
     doc.order = list(doc.values)
 
     rollback = questops.build_mainline_plan(
-        doc, chain, 1, "#start", catalog=catalog, sync_recipes=True, sync_side=False)
+        doc, chain, 1, "#start", catalog=catalog, sync_recipes=True)
     check("主线回退保留已完成主线配方", rollback.values.get("Recipe: Arrow") == 1)
-    check("其他已完成支线仍提供同名配方", rollback.values.get("Recipe: Shared") == 1)
+    check("可选支线回退为可接取", rollback.values.get("Quest: Side") == "#start")
     check("配方同步不碰无关配方", rollback.values.get("Recipe: Unrelated") == 1)
-    check("关闭支线联动时不改支线", rollback.values.get("Quest: Side") == "#end")
+    check("无依赖支线不归入可选支线", rollback.values.get("Quest: Free") == "#end")
+    check("日常任务不由主线预设改动", rollback.values.get("Quest: Daily") == "#end"
+          and rollback.values.get("Quest Complete: Daily") == 8
+          and rollback.values.get("Daily: Daily") == "2026-01-01")
+    check("支线来源失效后移除共享配方", "Recipe: Shared" not in rollback.values)
+    check("联动指标可预览", rollback.metrics["recipes_changed"] >= 1
+          and set(rollback.metrics["side_optional"]) == {"Side"}
+          and rollback.metrics["side_optional"]["Side"] == "#start"
+          and rollback.metrics["side_mandatory"] == {})
 
-    linked = questops.build_mainline_plan(
-        doc, chain, 1, "#start", catalog=catalog, sync_recipes=True, sync_side=True)
-    check("回退重置未解锁支线", linked.values.get("Quest: Side") == "#start")
-    check("回退重置未解锁日常及次数日期", linked.values.get("Quest: Daily") == "#start"
-          and "Quest Complete: Daily" not in linked.values and "Daily: Daily" not in linked.values)
-    check("无依赖支线保持原状", linked.values.get("Quest: Free") == "#end")
-    check("支线来源失效后移除共享配方", "Recipe: Shared" not in linked.values)
-    check("联动指标可预览", linked.metrics["recipes_changed"] >= 1
-          and set(linked.metrics["side_reset"]) == {"Side", "Daily"})
-
-    advance = questops.build_mainline_plan(
-        doc, chain, 2, "#start", catalog=catalog, sync_recipes=True)
-    check("主线前进补齐任务配方", advance.values.get("Recipe: Shared") == 1)
+    completed = questops.build_mainline_plan(
+        doc, chain, 2, "#start", catalog=catalog, sync_recipes=True,
+        optional_mode="completed")
+    check("可选支线选择已完成", completed.values.get("Quest: Side") == "#end")
+    check("主线前进补齐任务配方", completed.values.get("Recipe: Shared") == 1)
+    check("未解锁阶段的可选支线保持未开始", completed.metrics["side_optional"]["Side"] == "#end")
+    future = questops.build_mainline_plan(
+        doc, chain, 1, "#start", catalog=catalog, optional_mode="completed")
+    check("未解锁的可选支线不提前完成", future.values.get("Quest: Side") == "#start")
 
 
 def test_formats() -> None:

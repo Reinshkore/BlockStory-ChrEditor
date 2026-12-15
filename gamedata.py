@@ -17,8 +17,14 @@ from typing import Any, Iterable
 
 ROOT = Path(__file__).resolve().parent
 CACHE_DIR = ROOT / ".cache"
-CACHE_FILE = CACHE_DIR / "game_catalog_v4.json"
+# v5：任务定义新增 finish_steps（`~end` 收尾步骤），旧缓存不含该字段，必须重建。
+CACHE_FILE = CACHE_DIR / "game_catalog_v7.json"
 SOURCE_FILES = ("resources.assets", "sharedassets0.assets", "sharedassets2.assets", "level2")
+
+#: 这些步骤类型在运行时会被拆成两个步骤：`<id>` 与收尾的 `<id>~end`
+#: （QuestStepFinish.CreateFinishStep）。存档里两个 id 都会出现。
+FINISH_STEP_TAGS = frozenset({"killstep", "collectstep", "consumestep",
+                              "craftstep", "removestep"})
 
 # 游戏目录来源，优先级：BS_GAME_DATA_DIR 环境变量 > Steam 库自动探测。
 GAME_DATA_ENV = "BS_GAME_DATA_DIR"
@@ -102,6 +108,19 @@ class QuestTarget:
 
 
 @dataclass(frozen=True)
+class QuestGate:
+    """主线步骤上的门控：在 ``step`` 步骤要前进时，需要 ``quest`` 处于 ``step_required``。
+
+    来自 ``<option>`` 里的 ``<complete quest="…" step="…"/>``。程序按 ``step`` 字段的排序
+    只用于估算先后（XML 中的步骤声明顺序），所以只记录判定需要的三元组。
+    """
+
+    step: str
+    quest: str
+    step_required: str = "#end"
+
+
+@dataclass(frozen=True)
 class QuestDef:
     title: str
     npc: str
@@ -110,7 +129,17 @@ class QuestDef:
     zh: str = ""
     daily_tiers: tuple[int, ...] = ()
     deps: tuple[str, ...] = ()
+    #: 与 deps 一一对应的所需步骤（缺省为 "#end"）；来自根 <complete step="…"/>。
+    dep_steps: tuple[str, ...] = ()
     steps: tuple[str, ...] = ()
+    #: 会额外生成 `<id>~end` 收尾步骤的动作型步骤 id
+    finish_steps: tuple[str, ...] = ()
+    #: 步骤里的门控条件：某些步骤要离开，需要别的任务处于指定步骤
+    gates: tuple[QuestGate, ...] = ()
+    #: 无法到达 #end / #end_dark_side、只能循环重来的任务（重赛挑战）
+    repeatable: bool = False
+    #: 可重复任务停在“可对话再次触发”的步骤（如 #start 或 defeat）
+    repeat_step: str = ""
     targets: tuple[QuestTarget, ...] = ()
     recipes: tuple[str, ...] = ()
     source_order: int = 0
@@ -145,6 +174,9 @@ class Catalog:
 
     def item_label(self, item_id: str, lang: str, data: int = 0) -> str:
         entry = self.items.get(item_id)
+        if entry is None:
+            # 目录外物品（模组运行时注册、或已从游戏移除的内容）：加星号标记。
+            return f"*{item_id}"
         if self.is_spawner(item_id) and data in range(len(MOB_TYPES)):
             mob_id = MOB_TYPES[data]
             mob = self.mobs.get(mob_id)
@@ -260,11 +292,17 @@ def _to_payload(c: Catalog) -> dict[str, Any]:
         "version": c.version,
         "items": {k: asdict(v) for k, v in c.items.items()},
         "mobs": {k: asdict(v) for k, v in c.mobs.items()},
-        "quests": {k: {**asdict(v), "deps": list(v.deps), "steps": list(v.steps),
+        "quests": {k: {**asdict(v), "deps": list(v.deps),
+                       "dep_steps": list(v.dep_steps),
+                       "steps": list(v.steps), "finish_steps": list(v.finish_steps),
+                       "gates": [asdict(g) for g in v.gates],
                        "daily_tiers": list(v.daily_tiers), "recipes": list(v.recipes),
                        "targets": [asdict(x) for x in v.targets]}
                    for k, v in c.quests.items()},
-        "old_quests": {k: {**asdict(v), "deps": list(v.deps), "steps": list(v.steps),
+        "old_quests": {k: {**asdict(v), "deps": list(v.deps),
+                           "dep_steps": list(v.dep_steps),
+                           "steps": list(v.steps), "finish_steps": list(v.finish_steps),
+                           "gates": [asdict(g) for g in v.gates],
                            "daily_tiers": list(v.daily_tiers), "recipes": list(v.recipes),
                            "targets": [asdict(x) for x in v.targets]}
                        for k, v in c.old_quests.items()},
@@ -276,7 +314,13 @@ def _quest_from_payload(v: dict[str, Any]) -> QuestDef:
     return QuestDef(title=v["title"], npc=v["npc"], daily=v["daily"],
                     en=v.get("en", ""), zh=v.get("zh", ""),
                     daily_tiers=tuple(v.get("daily_tiers", ())),
-                    deps=tuple(v.get("deps", ())), steps=tuple(v.get("steps", ())),
+                    deps=tuple(v.get("deps", ())),
+                    dep_steps=tuple(v.get("dep_steps", ())),
+                    steps=tuple(v.get("steps", ())),
+                    finish_steps=tuple(v.get("finish_steps", ())),
+                    gates=tuple(QuestGate(**g) for g in v.get("gates", ())),
+                    repeatable=v.get("repeatable", False),
+                    repeat_step=v.get("repeat_step", ""),
                     targets=tuple(QuestTarget(**x) for x in v.get("targets", ())),
                     recipes=tuple(v.get("recipes", ())),
                     source_order=v.get("source_order", 0),
@@ -406,7 +450,10 @@ def _extract(source: Path) -> Catalog:
                 ru=sheet.get("ru", {}).get(title, ""),
                 pt=sheet.get("pt_BR", {}).get(title, ""),
                 es=sheet.get("es", {}).get(title, ""),
-                daily_tiers=quest.daily_tiers, deps=quest.deps, steps=quest.steps,
+                daily_tiers=quest.daily_tiers, deps=quest.deps,
+                dep_steps=quest.dep_steps, steps=quest.steps,
+                finish_steps=quest.finish_steps, gates=quest.gates,
+                repeatable=quest.repeatable, repeat_step=quest.repeat_step,
                 targets=quest.targets, recipes=quest.recipes,
                 source_order=quest.source_order, line=quest.line, shop=quest.shop)
     item_defs = _extract_item_db(source)
@@ -489,6 +536,8 @@ def _parse_quest(text: str, order: int, line: str = "current") -> QuestDef | Non
     prefix = "Old " if line == "old" else ""
     steps = tuple(child.attrib.get("id", "") for child in root
                   if child.tag.endswith("step") and child.attrib.get("id"))
+    finish_steps = tuple(child.attrib.get("id", "") for child in root
+                         if child.tag in FINISH_STEP_TAGS and child.attrib.get("id"))
     targets: list[QuestTarget] = []
     for step in root:
         step_id = step.attrib.get("id")
@@ -520,13 +569,108 @@ def _parse_quest(text: str, order: int, line: str = "current") -> QuestDef | Non
     recipes = tuple(dict.fromkeys(
         reward.attrib["recipe"].strip() for reward in root.iter("reward")
         if reward.attrib.get("recipe", "").strip()))
+    dep_pairs = [(x.attrib["quest"], x.attrib.get("step", "#end"))
+                 for x in root.findall("complete") if x.attrib.get("quest")]
+    gates: list[QuestGate] = []
+    for step in root:
+        if not step.tag.endswith("step"):
+            continue
+        step_id = step.attrib.get("id")
+        if not step_id:
+            continue
+        for option in step.findall("option"):
+            for complete in option.iter("complete"):
+                quest = complete.attrib.get("quest")
+                if quest:
+                    gates.append(QuestGate(step_id, quest,
+                                           complete.attrib.get("step", "#end")))
+    repeatable, repeat_step = _repeatable_step(root, steps, "<store" not in text)
     return QuestDef(title=title, npc=root.attrib.get("npc", ""),
                     daily=root.find("daily") is not None,
                     daily_tiers=tuple(sorted(tiers)),
-                    deps=tuple(x.attrib["quest"] for x in root.findall("complete")
-                               if x.attrib.get("quest")),
-                    steps=steps, targets=tuple(targets), recipes=recipes, source_order=order,
+                    deps=tuple(quest for quest, _step in dep_pairs),
+                    dep_steps=tuple(step for _quest, step in dep_pairs),
+                    steps=steps, finish_steps=finish_steps,
+                    gates=tuple(dict.fromkeys(gates)),
+                    repeatable=repeatable, repeat_step=repeat_step,
+                    targets=tuple(targets), recipes=recipes, source_order=order,
                     line=line)
+
+
+_END_STEPS = frozenset({"#end", "#end_dark_side"})
+
+
+def _repeatable_step(root: ET.Element, steps: tuple[str, ...],
+                     eligible: bool = True) -> tuple[bool, str]:
+    """找出只能循环重来的任务，以及它“可对话再次触发”时所在的步骤。
+
+    判定来自选项图：从 #start 出发无法到达 #end / #end_dark_side，且存在环。
+    就绪步骤优先取环上的 #start（Trial of Oblivion Rematch、
+    The First Dragon Rematch 打完都回到 #start）；若 #start 不在环上，
+    取带 <kill> 的胜利选项所指向的环节点（Final Battle Dialog 的 defeat）。
+    """
+    if not eligible or not steps or "#start" not in steps:
+        return False, ""
+    known = set(steps) | _END_STEPS
+    edges: dict[str, set[str]] = {step: set() for step in steps}
+    edges.update({end: set() for end in _END_STEPS})
+    kill_targets: list[str] = []
+    for step in root:
+        if not step.tag.endswith("step"):
+            continue
+        source = step.attrib.get("id")
+        if source not in edges:
+            continue
+        for option in step.findall("option"):
+            destinations = []
+            for attr in ("to", "auto", "fail"):
+                target = option.attrib.get(attr, "")
+                if target in known:
+                    edges[source].add(target)
+                    destinations.append(target)
+            if destinations and any(True for _ in option.iter("kill")):
+                kill_targets.extend(destinations)
+
+    def reachable(start: str) -> set[str]:
+        seen: set[str] = set()
+        stack = [start]
+        while stack:
+            node = stack.pop()
+            if node in seen:
+                continue
+            seen.add(node)
+            stack.extend(edges.get(node, ()))
+        return seen
+
+    from_start = reachable("#start")
+    if from_start & _END_STEPS:
+        return False, ""
+    cyclic: set[str] = set()
+    for node in from_start:
+        if node in _END_STEPS:
+            continue
+        for nxt in edges.get(node, ()):
+            if node in reachable(nxt):
+                cyclic.add(node)
+                break
+    if not cyclic:
+        return False, ""
+    if "#start" in cyclic:
+        return True, "#start"
+    for target in kill_targets:
+        if target in cyclic:
+            return True, target
+    # 兜底：环上离 #start 最近的节点
+    distance = {"#start": 0}
+    queue = ["#start"]
+    while queue:
+        node = queue.pop(0)
+        for nxt in edges.get(node, ()):
+            if nxt not in distance:
+                distance[nxt] = distance[node] + 1
+                queue.append(nxt)
+    ready = min(cyclic, key=lambda node: (distance.get(node, 10 ** 6), steps.index(node)))
+    return True, ready
 
 
 def _as_int(raw: Any, default: int) -> int:

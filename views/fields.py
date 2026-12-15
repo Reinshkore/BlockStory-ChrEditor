@@ -24,6 +24,20 @@ def _mode_of(key: str) -> str:
     return schema.world_mode_of(key)
 
 
+def _edit_kind(spec: schema.FieldSpec | None, value: Any) -> str:
+    """编辑控件该按哪种类型渲染。
+
+    推断出来的规格（模组新增的宠物属性等）与实际值冲突时以实际类型为准，
+    否则一次无害的编辑就会把模组写的值改写成编辑器猜的类型。
+    """
+    actual = kind_of(value)
+    if spec is None:
+        return actual or "str"
+    if spec.guessed and actual and actual != spec.kind:
+        return actual
+    return spec.kind
+
+
 def _spec_label(spec: schema.FieldSpec | None, key: str) -> str:
     if spec is None:
         return key
@@ -219,7 +233,7 @@ def _apply_table_edits(doc: SaveDoc, before: pd.DataFrame, after: pd.DataFrame) 
         row, old_row = after.loc[key], before.loc[key]
         if row[vcol] != old_row[vcol]:
             spec = doc.spec(key)
-            kind = spec.kind if spec else (doc.kind(key) or "str")
+            kind = _edit_kind(spec, doc.values.get(key))
             try:
                 value = coerce_input(str(row[vcol]), kind)
             except CoerceError as exc:
@@ -281,7 +295,7 @@ def _detail(doc: SaveDoc, issues, idx) -> None:
 
     spec = doc.spec(picked)
     current = doc.values.get(picked)
-    expected = spec.kind if spec else kind_of(current)
+    expected = _edit_kind(spec, current)
 
     with st.container(border=True):
         head = [

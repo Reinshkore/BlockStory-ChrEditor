@@ -71,7 +71,17 @@ def render(doc: SaveDoc, issues) -> None:
         t("q.section"), ids, default=ids[0], key=f"q_section_{line}",
         format_func=lambda sid: labels[sid], label_visibility="collapsed") or ids[0]
 
+    anomalies = questops.audit_quests(doc.values, catalog)
+    if anomalies:
+        theme.warnbox(t("q.auditCurrent", n=len(anomalies)))
+        _show_anomalies(anomalies)
+
     _section(doc, catalog, line, picked, achievements, recipes)
+
+
+def _show_anomalies(anomalies) -> None:
+    for item in anomalies:
+        theme.warnbox(t(f"val.{item.code}", **item.params))
 
 
 @st.fragment
@@ -182,23 +192,58 @@ def _mainline(doc: SaveDoc, catalog: gamedata.Catalog) -> None:
         st.markdown(f"**{len(chain)} / {len(chain)} · {t('q.mainComplete')}**")
     sync_recipes = st.toggle(t("q.syncRecipes"), key=f"q_sync_recipes_{doc.widget_id}",
                              help=t("q.syncRecipesHint"))
-    sync_side = st.toggle(t("q.syncSide"), key=f"q_sync_side_{doc.widget_id}",
-                          help=t("q.syncSideHint"))
+    optional_mode = st.segmented_control(
+        t("q.optionalMode"), ["available", "completed"], default="available",
+        format_func=lambda mode: t(f"q.optional.{mode}"),
+        key=f"q_optional_mode_{doc.widget_id}", help=t("q.optionalHint")) or "available"
     plan = questops.build_mainline_plan(
         doc, chain, stage, step, catalog=catalog,
-        sync_recipes=sync_recipes, sync_side=sync_side)
+        sync_recipes=sync_recipes, optional_mode=optional_mode)
     st.caption(t("q.planCounts", add=plan.added, mod=plan.modified, rem=plan.removed))
-    if sync_recipes or sync_side:
-        st.caption(t("q.syncSummary", recipes=plan.metrics["recipes_changed"],
-                     quests=len(plan.metrics["side_reset"])))
+    side_mandatory = plan.metrics.get("side_mandatory", {})
+    side_optional = plan.metrics.get("side_optional", {})
+    st.caption(t("q.sideSummary", mandatory=len(side_mandatory), optional=len(side_optional),
+                 mode=t(f"q.optional.{optional_mode}")))
+    if sync_recipes:
+        st.caption(t("q.recipeSummary", recipes=plan.metrics["recipes_changed"]))
+    plan_anomalies = questops.audit_quests(plan.values, catalog)
+    if plan.changes and plan_anomalies:
+        theme.warnbox(t("q.planAuditWarn", n=len(plan_anomalies)))
+        _show_anomalies(plan_anomalies)
     with st.expander(t("q.showPlan")):
         C.change_table(plan.changes, limit=100)
-        rows = []
-        for index, quest in enumerate(chain):
-            target = "#end" if index < stage else (step if index == stage else "#start")
-            rows.append({t("q.stage"): index + 1, t("q.quest"): questops.quest_name(quest, lang()),
-                         t("q.targetStep"): target})
-        st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+        stage_rows = []
+        for index, (quest, target) in enumerate(
+                questops.mainline_targets(chain, stage, step)):
+            stage_rows.append({t("q.stage"): index + 1,
+                               t("q.quest"): questops.quest_name(quest, lang()),
+                               t("q.targetStep"): target})
+        st.markdown(f"**{t('q.stageTable')}**")
+        st.dataframe(pd.DataFrame(stage_rows), hide_index=True, width="stretch")
+        side_rows = []
+        for group, kind_key in ((side_mandatory, "q.mandatory"), (side_optional, "q.optional")):
+            ordered = sorted(
+                group.items(),
+                key=lambda item: questops.quest_name(
+                    catalog.quests[item[0]], lang()).casefold()
+                if item[0] in catalog.quests else item[0])
+            for title, target in ordered:
+                quest = catalog.quests.get(title)
+                target_label = target
+                if quest is not None and questops.repeat_ready_step(quest) == target:
+                    target_label = t("q.repeatTarget", step=target)
+                side_rows.append({
+                    t("q.kind"): t(kind_key),
+                    t("q.quest"): questops.quest_name(quest, lang()) if quest else title,
+                    t("q.current"): display_value(doc.get(f"Quest: {title}", "#start")),
+                    t("q.targetStep"): target_label,
+                })
+        st.markdown(f"**{t('q.sideTable')}**")
+        if side_rows:
+            st.dataframe(pd.DataFrame(side_rows), hide_index=True, width="stretch",
+                         height=min(80 + 30 * len(side_rows), 420))
+        else:
+            st.caption(t("c.none_yet"))
     theme.note(t("q.mainNote"))
     if st.button(t("q.applyMain"), type="primary", disabled=not st.session_state.editable):
         questops.apply_plan(doc, plan)
@@ -257,6 +302,9 @@ def _quest_detail(doc: SaveDoc, quest: gamedata.QuestDef, line: str) -> None:
                         for dep in deps):
         theme.warnbox(t("q.prereqWarn"))
 
+    ready = questops.repeat_ready_step(quest)
+    if ready:
+        st.caption(t("q.repeatNote", step=ready))
     steps = questops.editable_steps(quest)
     action_steps = [s for s in steps if s not in {"#start", "#end", "#end_dark_side"}]
     states = ["start"] + (["active"] if action_steps else []) + ["done"]
@@ -283,15 +331,22 @@ def _quest_detail(doc: SaveDoc, quest: gamedata.QuestDef, line: str) -> None:
         else:
             st.caption(t("q.noTargets"))
     elif status == "done":
-        endings = [e for e in ("#end", "#end_dark_side") if e in steps]
-        if len(endings) > 1:
-            step = st.selectbox(t("q.ending"), endings,
-                                key=f"q_end_{line}_{quest.title}_{doc.widget_id}")
+        if ready:
+            step = ready
         else:
-            step = "#end"
+            endings = [e for e in ("#end", "#end_dark_side") if e in steps]
+            if len(endings) > 1:
+                step = st.selectbox(t("q.ending"), endings,
+                                    key=f"q_end_{line}_{quest.title}_{doc.widget_id}")
+            else:
+                step = "#end"
 
     plan = questops.build_quest_plan(doc, quest, step)
     st.caption(t("q.planCounts", add=plan.added, mod=plan.modified, rem=plan.removed))
+    plan_anomalies = questops.audit_quests(plan.values, catalog)
+    if plan.changes and plan_anomalies:
+        theme.warnbox(t("q.planAuditWarn", n=len(plan_anomalies)))
+        _show_anomalies(plan_anomalies)
     with st.expander(t("q.showPlan")):
         C.change_table(plan.changes, limit=100)
     if st.button(t("q.applySide"), type="primary", disabled=not st.session_state.editable,

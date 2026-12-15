@@ -201,6 +201,9 @@ class FieldSpec:
     note_zh: str = ""
     #: 是否为核心键（概览页/校验重点）
     core: bool = False
+    #: 规格是"猜"的：游戏里没有登记过这个键，类型只是按规则族默认推断。
+    #: 类型不符时只告警，不阻断保存——模组写入的键常属于这种情况。
+    guessed: bool = False
 
 
 def _spec(cat: str, kind: str, en: str, zh: str,
@@ -457,8 +460,12 @@ def spec_for(key: str, pets: Iterable[str] = ()) -> FieldSpec | None:
     m = PET_STAT_RE.match(key)
     if m:
         stat = m.group("stat")
+        known = stat in PET_STATS
         kind, en, zh = PET_STATS.get(stat, ("float", stat, stat))
-        return FieldSpec(cat="pet_stat", kind=kind, label_en=en, label_zh=zh)
+        # 未登记的属性名：游戏侧没有证据，float 只是规则族的默认推断。
+        # 模组常给宠物加新属性，猜错类型不应该拦住保存。
+        return FieldSpec(cat="pet_stat", kind=kind, label_en=en, label_zh=zh,
+                         guessed=not known)
 
     # 宠物档案
     m = PET_META_RE.match(key)

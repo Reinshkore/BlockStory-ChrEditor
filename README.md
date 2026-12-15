@@ -17,8 +17,10 @@ validation and automatic backups, then writes changes atomically.
 - **Items & containers** — inventory, quickslot, equipment, pet bag, pet gear and placed containers
   rendered as grids. Drag to reorder or click-to-move between slots; the first four inventory slots
   are shown separately because the game reserves them.
-- **Quests & achievements** — main-story stage slider (19 chapters), side quests, dailies and
-  achievements, with optional synchronisation of recipes and of side/daily states.
+- **Quests & achievements** — main-story stage slider (19 chapters, honouring each quest's real
+  handoff step), automatic mandatory side-quest gates, optional side quests that stay available or
+  are marked completed, repeatable rematch quests kept in their rematch-ready step, recipe sync,
+  and warnings when a quest state would block the next main-story quest, a gate or a rematch.
 - **Mode data** — choose Story, Survival, Creative, Hardcore or Sandbox from the sidebar and edit
   only that mode. A dedicated page can copy one mode into an empty mode, or clear a mode, with
   guards against overwriting data and against clearing the last populated mode.
@@ -146,9 +148,9 @@ dependency-light and does not need pytest:
 for %f in (tests\test_*.py) do .venv\Scripts\python.exe %f
 ```
 
-The one test that inspects a real game installation skips itself when the game is absent.
-Current status: 10 test files, 383 assertions. The real-save round-trip count varies with the
-number of local backups.
+The tests that inspect a real game installation skip themselves when the game is absent.
+Current status: 16 test files (including two Streamlit AppTest UI checks). One bootstrap test
+binds port 8501 and fails if a local editor preview server is already using it.
 
 ## Project layout
 
@@ -191,7 +193,7 @@ MIT — see [LICENSE](LICENSE).
 - **概览**：角色概况、等级、各模式数据量与当前校验结果。
 - **字段**：按分类浏览全部存档键，带类型化编辑与搜索；未知键原样保留。
 - **物品与容器**：背包、快捷栏、装备、宠物背包、宠物装备、放置容器按格子展示，支持拖拽排序与点选移动。背包前 4 格是游戏保留槽，单独一行显示。
-- **任务与成就**：19 环主线阶段滑块、支线、日常与成就；可联动同步配方和解锁状态。
+- **任务与成就**：19 环主线阶段滑块（按实际交棒步骤推进）、必做支线门控联动、可选支线“能够接取/已经完成”、重复挑战任务的待机步骤、配方联动，以及会让主线下一环、门控或重赛无法触发的异常状态警告。
 - **模式数据**：侧栏切换剧情/生存/创造/硬核/沙盒，只编辑所选模式；独立页面支持“复制到空模式”和“清除模式”，并阻止覆盖已有数据与清除最后一个有数据的模式。
 - **整理**：规范化槽位键、删除空槽、压缩编号。
 - **重置**：等级与技能、物品、任务、宠物、彻底重置；应用前显示键级差异。

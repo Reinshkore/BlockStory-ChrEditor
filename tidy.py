@@ -109,7 +109,8 @@ def build_plan(doc: SaveDoc, options: TidyOptions) -> TidyPlan:
     if options.normalize:
         for key in order:
             spec = schema.spec_for(key, pets)
-            if spec is None:
+            if spec is None or spec.guessed:
+                # 推断出来的规格不参与规范化：把模组写的值改成编辑器猜的类型没有依据。
                 continue
             new_value = _normalize_value(values[key], spec.kind)
             if new_value is not None and kind_of(new_value) != kind_of(values[key]):
