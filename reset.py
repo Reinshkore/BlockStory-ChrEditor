@@ -2,7 +2,7 @@
 
 五种并列操作，彼此不组合（除 `full` 明确包含前四项的效果）：
 
-1. level       等级重置：等级 1、经验 0、属性不变、技能点重算
+1. level       等级重置：等级 1（存档值 0）、经验 0、属性不变、技能点重算
 2. attributes  属性重置：等效于游戏内重置属性，技能点退回总量
 3. quests      重置任务：删 Quest / Quest Complete / Daily
 4. pets        宠物重置：删全部 `<宠物>(Clone) …` 属性键，让游戏取预制体默认值
@@ -117,11 +117,11 @@ def _purchased_of(work: dict[str, Any]) -> int:
 def _do_level(work: dict[str, Any], skill_mode: str, notes) -> dict[str, Any]:
     purchased = _purchased_of(work)
     invested, _ = schema.invested_points(work)
-    total_after = schema.earned_skill_points(1, purchased)
+    total_after = schema.earned_skill_points(0, purchased)
     raw_unspent = total_after - int(invested)
     stored = raw_unspent if skill_mode == SKILL_RAW else max(0, raw_unspent)
 
-    _set(work, "Current Level", 1)
+    _set(work, "Current Level", 0)
     _set(work, "Current Experience", 0)
     _set(work, "Skill Points", int(stored))
 

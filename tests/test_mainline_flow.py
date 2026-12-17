@@ -93,6 +93,20 @@ def test_synthetic() -> None:
           and completed.values["Quest: Opt2"] == "#end"
           and completed.values["Quest: Opt3"] == "#end", str(completed.values))
 
+    dark = questops.build_mainline_plan(
+        doc, [m1, m2], 2, "#end", catalog=catalog, ending="#end_dark_side")
+    check("终局选项：黑暗结局写最后一环 #end_dark_side",
+          dark.values["Quest: M2"] == "#end_dark_side"
+          and dark.values["Quest: M1"] == "#end"
+          and dark.metrics["ending"] == "#end_dark_side", str(dark.values))
+    try:
+        questops.build_mainline_plan(doc, [m1, m2], 2, "#end", catalog=catalog,
+                                     ending="#bogus")
+    except ValueError:
+        check("拒绝未知结局", True)
+    else:
+        check("拒绝未知结局", False)
+
     total = questops.build_mainline_plan(
         doc, [m1, m2], 2, "#end", catalog=catalog, optional_mode="available")
     check("主线全部完成时可选支线仍可接取",
@@ -104,6 +118,41 @@ def test_synthetic() -> None:
           completed_all.values["Quest: Opt1"] == "#end"
           and completed_all.values["Quest: Opt2"] == "#end"
           and completed_all.values["Quest: Opt3"] == "#end")
+
+    # 最小变动（默认）与不作修改：保留可选支线状态，仅最小变动按回退重置。
+    opt_doc = model.SaveDoc.from_dict({
+        "charName": "T", "Quest: Opt1": "#end", "Quest: Opt2": "#end",
+        "Quest: Opt3": "#end", "Quest: Opt1 talk kill 1": 3,
+    })
+    keep_forward = questops.build_mainline_plan(
+        opt_doc, [m1, m2], 2, "#end", catalog=catalog)
+    check("最小变动默认保留仍解锁的可选支线与计数",
+          keep_forward.values["Quest: Opt1"] == "#end"
+          and keep_forward.values["Quest: Opt2"] == "#end"
+          and keep_forward.values["Quest: Opt3"] == "#end"
+          and keep_forward.values["Quest: Opt1 talk kill 1"] == 3
+          and keep_forward.metrics["side_optional"] == {},
+          str(keep_forward.metrics["side_optional"]))
+    rolled = questops.build_mainline_plan(
+        opt_doc, [m1, m2], 0, "#start", catalog=catalog)
+    check("最小变动在主线回退时重置不再解锁的可选支线",
+          rolled.values["Quest: Opt1"] == "#start"
+          and rolled.values["Quest: Opt2"] == "#start"
+          and rolled.values["Quest: Opt3"] == "#start"
+          and "Quest: Opt1 talk kill 1" not in rolled.values
+          and rolled.metrics["side_optional"] == {
+              "Opt1": "#start", "Opt2": "#start", "Opt3": "#start"},
+          str(rolled.metrics["side_optional"]))
+    untouched = questops.build_mainline_plan(
+        opt_doc, [m1, m2], 0, "#start", catalog=catalog, optional_mode="keep")
+    check("不作修改保留所有可选支线与计数",
+          untouched.values["Quest: Opt1"] == "#end"
+          and untouched.values["Quest: Opt2"] == "#end"
+          and untouched.values["Quest: Opt3"] == "#end"
+          and untouched.values["Quest: Opt1 talk kill 1"] == 3
+          and untouched.metrics["side_optional"] == {}
+          and all("Opt" not in change.key for change in untouched.changes),
+          str([c.key for c in untouched.changes]))
 
     try:
         questops.build_mainline_plan(doc, [m1], 1, "#end", catalog=catalog,
@@ -183,16 +232,18 @@ def test_real_catalog() -> None:
     stage11_avail = questops.build_mainline_plan(
         doc, chain, 11, "#start", catalog=catalog, optional_mode="available")
     opt_avail = stage11_avail.metrics["side_optional"]
-    check("可选支线数量 29", len(opt_avail) == 29, str(len(opt_avail)))
+    check("可选支线数量 32（14.6 新增 3 个）", len(opt_avail) == 32, str(len(opt_avail)))
     check("可接取模式可选支线未开始", all(v == "#start" for v in opt_avail.values()))
     check("必做支线数量 15", len(stage11_avail.metrics["side_mandatory"]) == 15)
     stage11_done = questops.build_mainline_plan(
         doc, chain, 11, "#start", catalog=catalog, optional_mode="completed")
     opt_done = stage11_done.metrics["side_optional"]
     check("已完成模式只处理当前已解锁的可选支线",
-          sum(v != "#start" for v in opt_done.values()) == 24
+          sum(v != "#start" for v in opt_done.values()) == 27
           and opt_done["Quantum Theory"] == "#end"
-          and opt_done["Open Season"] == "#end", str(opt_done))
+          and opt_done["Open Season"] == "#end"
+          and all(opt_done[t] == "#end" for t in
+                  ("Frozen Kin", "Heart of Winter", "Unicorn of the Sea")), str(opt_done))
     check("尚未随主线解锁的可选支线保持未开始",
           opt_done["Trial of Oblivion"] == "#start" and opt_done["The Dark Spirit"] == "#start",
           str((opt_done["Trial of Oblivion"], opt_done["The Dark Spirit"])))
@@ -272,7 +323,7 @@ def test_real_catalog() -> None:
     normal_anomalies = []
     for stage in range(len(chain) + 1):
         step = "#end" if stage == len(chain) else "#start"
-        for mode in ("available", "completed"):
+        for mode in ("minimal", "available", "completed", "keep"):
             plan = questops.build_mainline_plan(
                 doc, chain, stage, step, catalog=catalog, optional_mode=mode)
             normal_anomalies.extend(
@@ -281,6 +332,40 @@ def test_real_catalog() -> None:
     finish_step = questops.build_mainline_plan(doc, chain, 4, "ask_fire~end", catalog=catalog)
     check("收尾步骤不被误判为越过交棒步骤",
           not questops.audit_quests(finish_step.values, catalog))
+
+    guardian = questops.build_mainline_plan(doc, chain, 19, "#end", catalog=catalog)
+    check("19/19 默认守护结局", guardian.values["Quest: The Grand Finale"] == "#end"
+          and guardian.values["Quest: The Maturation of the Dragon"] == "#end"
+          and guardian.metrics["ending"] == "#end")
+    dark = questops.build_mainline_plan(
+        doc, chain, 19, "#end", catalog=catalog, ending="#end_dark_side")
+    check("19/19 可选黑暗结局",
+          dark.values["Quest: The Grand Finale"] == "#end_dark_side"
+          and dark.values["Quest: The Maturation of the Dragon"] == "#end"
+          and all(dark.values[f"Quest: {q.title}"] == "#end" for q in chain[:-1])
+          and dark.metrics["ending"] == "#end_dark_side")
+    dark_targets = dict((q.title, t) for q, t in
+                        questops.mainline_targets(chain, 19, "#end",
+                                                  ending="#end_dark_side"))
+    check("目标表最后一环为黑暗结局",
+          dark_targets["The Grand Finale"] == "#end_dark_side"
+          and all(v == "#end" for k, v in dark_targets.items()
+                  if k != "The Grand Finale"))
+    check("黑暗结局不产生异常状态",
+          not questops.audit_quests(dark.values, catalog))
+    dark_doc = model.SaveDoc.from_dict({
+        "charName": "T",
+        **{f"Quest: {q.title}": "#end" for q in chain},
+        "Quest: The Grand Finale": "#end_dark_side",
+    })
+    check("识别黑暗结局为 19/19 完成",
+          questops.current_mainline_stage(dark_doc, chain) == len(chain))
+    dark_completed = questops.build_mainline_plan(
+        doc, chain, 19, "#end", catalog=catalog,
+        optional_mode="completed", ending="#end_dark_side")
+    check("黑暗结局与可选支线模式兼容",
+          dark_completed.values["Quest: The Grand Finale"] == "#end_dark_side"
+          and not questops.audit_quests(dark_completed.values, catalog))
 
 
 def main() -> int:

@@ -141,6 +141,14 @@ CATEGORY_NAMES: dict[str, tuple[str, str]] = {
 # --------------------------------------------------------------------------- #
 
 MAX_LEVEL = 199
+#: 游戏内角色等级显示 = 存档值 + 1（初始 1，最高 200）。
+MAX_DISPLAY_LEVEL = MAX_LEVEL + 1
+
+
+def game_level(stored: Any) -> int:
+    """把存档里的 ``Current Level`` 换算成游戏内显示的等级。"""
+    value = stored if isinstance(stored, int) and not isinstance(stored, bool) else 0
+    return value + 1
 
 
 @dataclass(frozen=True)
@@ -224,8 +232,8 @@ FIXED: dict[str, FieldSpec] = {
                        note_zh="0 = 当前任务线，1 = 旧任务线（游戏 9 版本以前）"),
 
     "Current Level": _spec("growth", "int", "Level", "等级", 0, 0, MAX_LEVEL, core=True,
-                           note_en="0–199; values above are clamped on level-up",
-                           note_zh="0–199，超出会被夹回"),
+                           note_en="Stored value 0–199 (in game shown as stored + 1, 1–200); values above are clamped on level-up",
+                           note_zh="存档值 0–199（游戏内显示为存档值 +1，即 1–200）；超出会被夹回"),
     "Current Experience": _spec("growth", "int", "Experience", "经验", 0, 0, None, core=True,
                                 note_en="XP inside the current level; resets on level-up",
                                 note_zh="当前等级内的经验，升级时递减"),
@@ -289,7 +297,7 @@ FIXED_STORES = {"Inventory": "inventory", "QuickSlot": "quickslot", "Equipment":
 #: 常见宠物名（仅用于标签与提示；实际以存档中出现的前缀为准）
 KNOWN_PETS: tuple[str, ...] = (
     "Arachy", "BabyAshkore", "Daithir", "Drako", "Eldriar", "Gontar", "Mati",
-    "Mech", "Onyx", "Perseus", "RainbowBasilisk", "Slinki", "Snowman",
+    "Mech", "Narwhal", "Onyx", "Perseus", "RainbowBasilisk", "Slinki", "Snowman",
     "Vairmut", "Xordaraxus",
 )
 

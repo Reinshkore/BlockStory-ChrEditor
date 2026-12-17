@@ -40,9 +40,11 @@ def render(doc, issues) -> None:
     pet_stats = doc.pet_stats()
     xp_cap = schema.max_exp_for_level(level)
 
+    shown_level = schema.game_level(level)
     c1, c2, c3, c4 = st.columns(4)
     with c1:
-        st.metric(t("ov.level"), f"{level}", help=f"0–{schema.MAX_LEVEL}")
+        st.metric(t("ov.level"), f"{shown_level}",
+                  help=t("ov.levelHint", stored=level, shown=shown_level))
     with c2:
         st.metric(t("ov.skill"), f"{unspent}",
                   help=t("ov.skillHint", spent=snap["spent"], total=snap["total"]))

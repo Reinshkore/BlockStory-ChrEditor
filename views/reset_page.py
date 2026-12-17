@@ -105,7 +105,7 @@ def _after(doc: SaveDoc) -> None:
     )
     with st.container(border=True):
         C.kv([
-            (t("ov.level"), f"{snap['level']}"),
+            (t("ov.level"), f"{schema.game_level(snap['level'])}"),
             (t("ov.skill"), f"{snap['unspent']} / {snap['total']}"),
             (t("ov.pointsSum", invested=snap["invested"]), f"{snap['invested']}"),
             (t("q.quests"), f"{len(doc.quests())}"),

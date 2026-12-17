@@ -11,16 +11,23 @@ validation and automatic backups, then writes changes atomically.
 
 ## Features
 
-- **Overview** — character summary, level, per-mode data counts and the current validation report.
+- **Overview** — character summary, level shown as in game (stored value + 1), per-mode data
+  counts and the current validation report. The level help icon explains the +1 relation.
 - **Fields** — every save key grouped by category, with type-aware editors and search. Unknown keys
-  are preserved verbatim instead of being dropped.
+  are preserved verbatim instead of being dropped; `Current Level` still shows and edits the raw
+  stored value (0–199).
 - **Items & containers** — inventory, quickslot, equipment, pet bag, pet gear and placed containers
   rendered as grids. Drag to reorder or click-to-move between slots; the first four inventory slots
   are shown separately because the game reserves them.
 - **Quests & achievements** — main-story stage slider (19 chapters, honouring each quest's real
-  handoff step), automatic mandatory side-quest gates, optional side quests that stay available or
-  are marked completed, repeatable rematch quests kept in their rematch-ready step, recipe sync,
-  and warnings when a quest state would block the next main-story quest, a gate or a rematch.
+  handoff step), guardian or dark ending choice at 19/19, automatic mandatory side-quest gates,
+  optional side quests with minimal changes (default), can-be-accepted, already-completed or
+  untouched modes, repeatable rematch quests kept in their rematch-ready step, recipe sync, and
+  warnings when a quest state would block the next main-story quest, a gate or a rematch.
+- **Sky Whisp** — a section inside Quests & achievements (current and old questlines, plus
+  Sandbox): the 14.6 33-quest chain preset, single-quest step editing and recipe sync, loading
+  in any quest-enabled mode when the world seed is `skyblock`, with notes for steps whose
+  progress comes from world-save biome data (the editor only reads/writes `.chr` saves).
 - **Mode data** — choose Story, Survival, Creative, Hardcore or Sandbox from the sidebar and edit
   only that mode. A dedicated page can copy one mode into an empty mode, or clear a mode, with
   guards against overwriting data and against clearing the last populated mode.
@@ -149,7 +156,7 @@ for %f in (tests\test_*.py) do .venv\Scripts\python.exe %f
 ```
 
 The tests that inspect a real game installation skip themselves when the game is absent.
-Current status: 16 test files (including two Streamlit AppTest UI checks). One bootstrap test
+Current status: 18 test files (including three Streamlit AppTest UI checks). One bootstrap test
 binds port 8501 and fails if a local editor preview server is already using it.
 
 ## Project layout
@@ -176,6 +183,10 @@ binds port 8501 and fails if a local editor preview server is already using it.
 - Creative and Sandbox disable quests in the game itself, so no quest keys are copied into them.
 - Only the 14.x plain-JSON format is supported; encrypted or much older saves are rejected.
 - Some key semantics are reverse-engineered. Unknown keys are kept and shown, but not type-checked.
+- 14.6 Sky Whisp quests load in any quest-enabled mode (Story/Survival/Hardcore/Sandbox) when
+  the world seed is `skyblock`, under both current and old questline settings; Creative disables
+  quests. They are edited in a dedicated section inside Quests & achievements. The editor only
+  writes character `.chr` saves; it does not read or modify world saves, biome data or the seed.
 - The built-in file dialog uses Tk; running on a headless machine requires the manual upload path.
 
 ## License
@@ -190,10 +201,11 @@ MIT — see [LICENSE](LICENSE).
 
 ### 能做什么
 
-- **概览**：角色概况、等级、各模式数据量与当前校验结果。
-- **字段**：按分类浏览全部存档键，带类型化编辑与搜索；未知键原样保留。
+- **概览**：角色概况、等级（按游戏内显示值，即存档值 +1）、各模式数据量与当前校验结果；等级旁问号说明 +1 关系。
+- **字段**：按分类浏览全部存档键，带类型化编辑与搜索；未知键原样保留；`Current Level` 仍显示和编辑真实存档值（0–199）。
 - **物品与容器**：背包、快捷栏、装备、宠物背包、宠物装备、放置容器按格子展示，支持拖拽排序与点选移动。背包前 4 格是游戏保留槽，单独一行显示。
-- **任务与成就**：19 环主线阶段滑块（按实际交棒步骤推进）、必做支线门控联动、可选支线“能够接取/已经完成”、重复挑战任务的待机步骤、配方联动，以及会让主线下一环、门控或重赛无法触发的异常状态警告。
+- **任务与成就**：19 环主线阶段滑块（按实际交棒步骤推进）、19/19 时选择守护结局或黑暗结局、必做支线门控联动、可选支线“最小变动（默认）/能够接取/已经完成/不作修改”、重复挑战任务的待机步骤、配方联动，以及会让主线下一环、门控或重赛无法触发的异常状态警告。
+- **Sky Whisp**：位于“任务与成就”内的分区（当前线、旧线及沙盒均提供入口）；14.6 的 33 环任务链预设、单任务步骤编辑与配方联动。任务在世界种子为 `skyblock` 的任意任务启用模式加载，对进度来自世界存档群系数据的步骤给出明确提示（编辑器只读写角色 `.chr` 存档）。
 - **模式数据**：侧栏切换剧情/生存/创造/硬核/沙盒，只编辑所选模式；独立页面支持“复制到空模式”和“清除模式”，并阻止覆盖已有数据与清除最后一个有数据的模式。
 - **整理**：规范化槽位键、删除空槽、压缩编号。
 - **重置**：等级与技能、物品、任务、宠物、彻底重置；应用前显示键级差异。
@@ -255,5 +267,6 @@ start.bat
 
 - 创造与沙盒模式在游戏内关闭任务系统，因此不会复制任务键。
 - 仅支持 14.x 明文 JSON 存档。
+- 14.6 的 Sky Whisp 任务在世界种子为 `skyblock` 的任意任务启用模式（剧情/生存/硬核/沙盒）都会加载，当前线与旧线任务设置下都存在；创造模式关闭任务系统。其编辑入口位于“任务与成就”分区。编辑器只读写角色 `.chr`，不读取或修改世界存档、群系数据与世界种子。
 - 本项目为玩家工具，与 Mindblocks 及 Block Story 权利人无关，不包含任何游戏原始资源。
 - 许可证：MIT。

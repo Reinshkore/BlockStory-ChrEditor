@@ -49,7 +49,7 @@ def test_view():
  check("模式槽位解析保留容器前缀",schema.slot_family("Inventory_name_4_sandbox")==("Inventory_sandbox","name",4))
  plan=reset.build_plan(view,reset.OP_LEVEL)
  reset.apply_plan(view,plan)
- check("重置只作用于当前模式",full.get("Current Level_sandbox")==1 and full.get("Current Level")==17)
+ check("重置只作用于当前模式（等级 1 = 存档 0）",full.get("Current Level_sandbox")==0 and full.get("Current Level")==17)
  catalog=gamedata.Catalog(quests={"Tutorial":gamedata.QuestDef("Tutorial","Wizard",False,steps=("#start","#end"))})
  copied=modeops.build_copy_plan(doc(),"story","survival")
  merged=doc();modeops.apply_plan(merged,copied)

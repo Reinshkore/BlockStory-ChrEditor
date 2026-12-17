@@ -190,6 +190,37 @@ def test_sync() -> None:
         doc, chain, 1, "#start", catalog=catalog, optional_mode="completed")
     check("未解锁的可选支线不提前完成", future.values.get("Quest: Side") == "#start")
 
+    # 默认“最小变动”：未受主线回退影响的可选支线（含计数）保持原样。
+    base = _doc()
+    base.values.update({
+        "Quest: Tutorial": "#end", "Quest: A": "#end", "Quest: Side": "#end",
+        "Quest: Side task kill 1": 5,
+    })
+    base.order = list(base.values)
+    minimal_keep = questops.build_mainline_plan(base, chain, 2, "#start", catalog=catalog)
+    check("默认最小变动保留仍解锁的可选支线状态与计数",
+          minimal_keep.values["Quest: Side"] == "#end"
+          and minimal_keep.values["Quest: Side task kill 1"] == 5
+          and minimal_keep.metrics["side_optional"] == {},
+          str((minimal_keep.values.get("Quest: Side"),
+               minimal_keep.values.get("Quest: Side task kill 1"),
+               minimal_keep.metrics["side_optional"])))
+    minimal_rollback = questops.build_mainline_plan(base, chain, 1, "#start", catalog=catalog)
+    check("最小变动仅重置因回退不再解锁的可选支线",
+          minimal_rollback.values["Quest: Side"] == "#start"
+          and "Quest: Side task kill 1" not in minimal_rollback.values
+          and minimal_rollback.metrics["side_optional"] == {"Side": "#start"},
+          str((minimal_rollback.values.get("Quest: Side"),
+               minimal_rollback.metrics["side_optional"])))
+    untouched = questops.build_mainline_plan(
+        base, chain, 1, "#start", catalog=catalog, optional_mode="keep")
+    check("不作修改完全不碰可选支线键与计数",
+          untouched.values["Quest: Side"] == "#end"
+          and untouched.values["Quest: Side task kill 1"] == 5
+          and untouched.metrics["side_optional"] == {}
+          and all("Side" not in change.key for change in untouched.changes),
+          str([c.key for c in untouched.changes]))
+
 
 def test_formats() -> None:
     table = gamedata.parse_po('msgid ""\nmsgstr ""\n"Language: en\\n"\n'

@@ -131,7 +131,7 @@ def _check_quest_catalog(doc: SaveDoc, catalog) -> list[Issue]:
         rest = schema.mode_base_key(key[len(prefix):])
         progress = schema.QUEST_PROG_RE.match(rest)
         title = progress.group("title") if progress else rest
-        quest = catalog.for_line(line).get(title)
+        quest = catalog.quest_for_title(title, line)
         at = doc.line_of(key)
         if progress:
             if quest is None:

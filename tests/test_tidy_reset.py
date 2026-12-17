@@ -164,27 +164,29 @@ def test_skill_formula() -> None:
 def test_reset_level() -> None:
     doc = model.SaveDoc.from_dict(base())
     plan = reset.build_plan(doc, reset.OP_LEVEL)
-    check("等级回 1", plan.values["Current Level"] == 1)
+    check("等级回 1（存档值 0）", plan.values["Current Level"] == 0)
     check("经验回 0", plan.values["Current Experience"] == 0)
     check("属性不变", plan.values["Max Health"] == 400.0)
-    # 1 级总量 = 6 + 100 已购 = 106；属性已投入 30(生命) + 200(剑) = 230
+    # 游戏内 1 级 = 存档 0：总量 5 + 100 已购 = 105；属性已投入 30(生命) + 200(剑) = 230
     check("属性投入 230", schema.invested_points(doc.values)[0] == 230,
           str(schema.invested_points(doc.values)[0]))
     check("默认把负数夹到 0", plan.values["Skill Points"] == 0,
           str(plan.values["Skill Points"]))
     check("提示未分配为负", any(n[0] == "rs.note.negativeUnspent" for n in plan.notes))
     note = next(n for n in plan.notes if n[0] == "rs.note.negativeUnspent")
-    check("算出 -124", note[1]["raw"] == -124, str(note[1]))
+    check("算出 -125", note[1]["raw"] == -125, str(note[1]))
 
     raw_plan = reset.build_plan(doc, reset.OP_LEVEL, skill_mode=reset.SKILL_RAW)
-    check("raw 模式写入负数", raw_plan.values["Skill Points"] == -124,
+    check("raw 模式写入负数", raw_plan.values["Skill Points"] == -125,
           str(raw_plan.values["Skill Points"]))
 
     # 没有属性投入时，结果就是满额
     plain = model.SaveDoc.from_dict(base(**{"Max Health": 100.0, "Max Sword Damage": 0.0}))
     plain_plan = reset.build_plan(plain, reset.OP_LEVEL)
-    check("无投入时 = 6 + 100", plain_plan.values["Skill Points"] == 106,
+    check("无投入时 = 5 + 100", plain_plan.values["Skill Points"] == 105,
           str(plain_plan.values["Skill Points"]))
+    check("存档等级换算游戏内显示 +1", schema.game_level(0) == 1
+          and schema.game_level(69) == 70 and schema.game_level(199) == 200)
 
 
 def test_reset_attributes() -> None:
@@ -232,9 +234,9 @@ def test_reset_full() -> None:
     doc = model.SaveDoc.from_dict(base())
     plan = reset.build_plan(doc, reset.OP_FULL)
     values = plan.values
-    check("等级回 1", values["Current Level"] == 1)
+    check("等级回 1（存档值 0）", values["Current Level"] == 0)
     check("属性回默认", values["Max Health"] == 100.0)
-    check("技能点 = 106", values["Skill Points"] == 106, str(values["Skill Points"]))
+    check("技能点 = 105", values["Skill Points"] == 105, str(values["Skill Points"]))
     check("任务被清", not any(k.startswith("Quest") for k in values))
     check("成就被清", not any(k.startswith("Achieve") for k in values))
     check("配方被清", not any(k.startswith("Recipe") for k in values))

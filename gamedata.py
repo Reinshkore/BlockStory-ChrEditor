@@ -17,14 +17,14 @@ from typing import Any, Iterable
 
 ROOT = Path(__file__).resolve().parent
 CACHE_DIR = ROOT / ".cache"
-# v5：任务定义新增 finish_steps（`~end` 收尾步骤），旧缓存不含该字段，必须重建。
-CACHE_FILE = CACHE_DIR / "game_catalog_v7.json"
+# v9：14.6 SkyWhisp 任务组、biomestep / biome_steps、5 个生物枚举；旧缓存必须重建。
+CACHE_FILE = CACHE_DIR / "game_catalog_v9.json"
 SOURCE_FILES = ("resources.assets", "sharedassets0.assets", "sharedassets2.assets", "level2")
 
 #: 这些步骤类型在运行时会被拆成两个步骤：`<id>` 与收尾的 `<id>~end`
 #: （QuestStepFinish.CreateFinishStep）。存档里两个 id 都会出现。
 FINISH_STEP_TAGS = frozenset({"killstep", "collectstep", "consumestep",
-                              "craftstep", "removestep"})
+                              "craftstep", "removestep", "biomestep"})
 
 # 游戏目录来源，优先级：BS_GAME_DATA_DIR 环境变量 > Steam 库自动探测。
 GAME_DATA_ENV = "BS_GAME_DATA_DIR"
@@ -68,6 +68,8 @@ MOB_TYPES: tuple[str, ...] = (
     "DragonTurtle", "AbyssDragon", "Scorpion", "Unicorn", "MushroomMonster",
     "Elongata", "WildSpirit", "Mantarion", "Pegasus", "Sunfish", "Ammonite",
     "LeopardSeal", "Orca", "Marlin", "Beluga", "Amberjack", "DreamWhisp",
+    # 14.6 追加（顺序即存档 byte 值；DontSpawn 是枚举哨兵，也必须保留位置）
+    "Butterfly", "SkyWhisp", "Undead", "IronsideBeetle", "DontSpawn",
 )
 
 SPAWNER_ITEMS = {
@@ -134,6 +136,8 @@ class QuestDef:
     steps: tuple[str, ...] = ()
     #: 会额外生成 `<id>~end` 收尾步骤的动作型步骤 id
     finish_steps: tuple[str, ...] = ()
+    #: XML 标签为 `<biomestep>` 的步骤：目标来自世界群系数据，不是存档计数
+    biome_steps: tuple[str, ...] = ()
     #: 步骤里的门控条件：某些步骤要离开，需要别的任务处于指定步骤
     gates: tuple[QuestGate, ...] = ()
     #: 无法到达 #end / #end_dark_side、只能循环重来的任务（重赛挑战）
@@ -159,6 +163,9 @@ class Catalog:
     quests: dict[str, QuestDef] = field(default_factory=dict)
     #: 旧任务线任务（resources.assets 的 Quests/Old + 商店任务），与当前线同名不同源。
     old_quests: dict[str, QuestDef] = field(default_factory=dict)
+    #: 14.6 Skyblock 专属 Sky Whisp 任务（resources.assets 的 Quests/SkyWhisp）。
+    #: 存档键与当前线同为无前缀的 `Quest:`，但不属于主线和旧线。
+    skyblock_quests: dict[str, QuestDef] = field(default_factory=dict)
     #: 当前与旧任务线的配方奖励全集：title -> recipe names。
     quest_recipes: dict[str, tuple[str, ...]] = field(default_factory=dict)
     source: str = ""
@@ -167,6 +174,12 @@ class Catalog:
 
     def for_line(self, line: str) -> dict[str, QuestDef]:
         return self.old_quests if line == "old" else self.quests
+
+    def quest_for_title(self, title: str, line: str = "current") -> QuestDef | None:
+        """按键前缀找任务定义：当前线含 Skyblock 的 Sky Whisp 任务。"""
+        if line == "old":
+            return self.old_quests.get(title)
+        return self.quests.get(title) or self.skyblock_quests.get(title)
 
     def is_spawner(self, item_id: str) -> bool:
         entry = self.items.get(item_id)
@@ -306,6 +319,13 @@ def _to_payload(c: Catalog) -> dict[str, Any]:
                            "daily_tiers": list(v.daily_tiers), "recipes": list(v.recipes),
                            "targets": [asdict(x) for x in v.targets]}
                        for k, v in c.old_quests.items()},
+        "skyblock_quests": {k: {**asdict(v), "deps": list(v.deps),
+                                "dep_steps": list(v.dep_steps),
+                                "steps": list(v.steps), "finish_steps": list(v.finish_steps),
+                                "gates": [asdict(g) for g in v.gates],
+                                "daily_tiers": list(v.daily_tiers), "recipes": list(v.recipes),
+                                "targets": [asdict(x) for x in v.targets]}
+                            for k, v in c.skyblock_quests.items()},
         "quest_recipes": {k: list(v) for k, v in c.quest_recipes.items()},
     }
 
@@ -318,6 +338,7 @@ def _quest_from_payload(v: dict[str, Any]) -> QuestDef:
                     dep_steps=tuple(v.get("dep_steps", ())),
                     steps=tuple(v.get("steps", ())),
                     finish_steps=tuple(v.get("finish_steps", ())),
+                    biome_steps=tuple(v.get("biome_steps", ())),
                     gates=tuple(QuestGate(**g) for g in v.get("gates", ())),
                     repeatable=v.get("repeatable", False),
                     repeat_step=v.get("repeat_step", ""),
@@ -334,6 +355,7 @@ def _from_payload(p: dict[str, Any]) -> Catalog:
         mobs={k: Entry(**v) for k, v in p.get("mobs", {}).items()},
         quests={k: _quest_from_payload(v) for k, v in p.get("quests", {}).items()},
         old_quests={k: _quest_from_payload(v) for k, v in p.get("old_quests", {}).items()},
+        skyblock_quests={k: _quest_from_payload(v) for k, v in p.get("skyblock_quests", {}).items()},
         quest_recipes={k: tuple(v) for k, v in p.get("quest_recipes", {}).items()},
         source=p.get("source", ""), version=p.get("version", ""),
     )
@@ -393,10 +415,12 @@ def _extract(source: Path) -> Catalog:
     translations: dict[str, dict[str, dict[str, str]]] = {}
     quests: dict[str, QuestDef] = {}
     old_quests: dict[str, QuestDef] = {}
+    skyblock_quests: dict[str, QuestDef] = {}
     quest_recipes: dict[str, tuple[str, ...]] = {}
     version = ""
     order = 0
     old_order = 0
+    sky_order = 0
     for filename in SOURCE_FILES:
         path = source / filename
         if not path.is_file():
@@ -424,12 +448,22 @@ def _extract(source: Path) -> Catalog:
                 quest = _parse_quest(stripped, old_order if line == "old" else order, line)
                 if quest is None:
                     continue
+                is_sky = line == "old" and quest.npc == "SkyWhisp"
+                if is_sky:
+                    # 14.6 的 Sky Whisp 任务也在 resources.assets，但键前缀与当前线相同，
+                    # 且只在 Skyblock 世界加载；从旧任务线拆出，避免污染旧线 37 个任务。
+                    quest = _parse_quest(stripped, sky_order, "current")
+                    if quest is None:
+                        continue
                 if "<store" in stripped:
                     quest = replace(quest, shop=True)
                 if quest.recipes:
                     quest_recipes[quest.title] = tuple(dict.fromkeys(
                         quest_recipes.get(quest.title, ()) + quest.recipes))
-                if line == "old":
+                if is_sky:
+                    skyblock_quests[quest.title] = quest
+                    sky_order += 1
+                elif line == "old":
                     old_quests[quest.title] = quest
                     old_order += 1
                 else:
@@ -440,7 +474,7 @@ def _extract(source: Path) -> Catalog:
                         old_quests[quest.title] = replace(
                             quest, line="old", source_order=old_order)
                         old_order += 1
-    for group in (quests, old_quests):
+    for group in (quests, old_quests, skyblock_quests):
         for title, quest in list(group.items()):
             sheet = translations.get(quest.npc, {})
             group[title] = QuestDef(
@@ -452,7 +486,8 @@ def _extract(source: Path) -> Catalog:
                 es=sheet.get("es", {}).get(title, ""),
                 daily_tiers=quest.daily_tiers, deps=quest.deps,
                 dep_steps=quest.dep_steps, steps=quest.steps,
-                finish_steps=quest.finish_steps, gates=quest.gates,
+                finish_steps=quest.finish_steps, biome_steps=quest.biome_steps,
+                gates=quest.gates,
                 repeatable=quest.repeatable, repeat_step=quest.repeat_step,
                 targets=quest.targets, recipes=quest.recipes,
                 source_order=quest.source_order, line=quest.line, shop=quest.shop)
@@ -475,7 +510,8 @@ def _extract(source: Path) -> Catalog:
         mobs[mob_id] = Entry(mob_id, localized("en") or mob_id, localized("zh_CN"),
                              ru=localized("ru"), pt=localized("pt_BR"), es=localized("es"))
     return Catalog(items=items, mobs=mobs, quests=quests, old_quests=old_quests,
-                   quest_recipes=quest_recipes, source=str(source), version=version)
+                   skyblock_quests=skyblock_quests, quest_recipes=quest_recipes,
+                   source=str(source), version=version)
 
 
 def _extract_item_db(source: Path) -> dict[str, dict[str, Any]]:
@@ -538,6 +574,8 @@ def _parse_quest(text: str, order: int, line: str = "current") -> QuestDef | Non
                   if child.tag.endswith("step") and child.attrib.get("id"))
     finish_steps = tuple(child.attrib.get("id", "") for child in root
                          if child.tag in FINISH_STEP_TAGS and child.attrib.get("id"))
+    biome_steps = tuple(child.attrib.get("id", "") for child in root
+                        if child.tag == "biomestep" and child.attrib.get("id"))
     targets: list[QuestTarget] = []
     for step in root:
         step_id = step.attrib.get("id")
@@ -591,6 +629,7 @@ def _parse_quest(text: str, order: int, line: str = "current") -> QuestDef | Non
                     deps=tuple(quest for quest, _step in dep_pairs),
                     dep_steps=tuple(step for _quest, step in dep_pairs),
                     steps=steps, finish_steps=finish_steps,
+                    biome_steps=biome_steps,
                     gates=tuple(dict.fromkeys(gates)),
                     repeatable=repeatable, repeat_step=repeat_step,
                     targets=tuple(targets), recipes=recipes, source_order=order,

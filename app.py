@@ -149,7 +149,7 @@ def _game_catalog() -> gamedata.Catalog:
 @st.cache_resource(show_spinner=False)
 def _game_version() -> str:
     version = _game_catalog().version
-    return version or "14.5.6"
+    return version or "14.6"
 
 
 # --------------------------------------------------------------------------- #
@@ -221,7 +221,11 @@ def _render_loader() -> None:
     saves = storage.list_saves()
     if saves:
         ss = st.session_state
-        labels = {s.name: f"{s.character or s.name} · {t('ov.level')} {s.level if s.level is not None else '?'}" for s in saves}
+        labels = {
+            s.name: (f"{s.character or s.name} · {t('ov.level')} "
+                     f"{schema.game_level(s.level) if s.level is not None else '?'}")
+            for s in saves
+        }
         names = [s.name for s in saves]
         current = ss.path.stem if ss.path else None
         if ss.pop("_reset_save_picker", False):
@@ -386,8 +390,8 @@ def _status_bar(doc, issues) -> None:
         mode = _mode_name()
         bits = [f"<b>{name}</b>", f"<span style='color:var(--bs-muted)'>{mode}</span>"]
         level = doc.get("Current Level")
-        if isinstance(level, int):
-            bits.append(theme.badge(f"{t('ov.level')} {level}", "mute"))
+        if isinstance(level, int) and not isinstance(level, bool):
+            bits.append(theme.badge(f"{t('ov.level')} {schema.game_level(level)}", "mute"))
         bits.append(theme.badge(t("c.keys", n=len(doc.values)), "mute"))
         if not st.session_state.editable:
             bits.append(theme.badge(t("side.editOff"), "mute"))

@@ -53,18 +53,33 @@ def render(doc: SaveDoc, issues) -> None:
         theme.warnbox(t("it.catalogError", msg=catalog.error, path=catalog.source))
         _all_progress(doc, achievements, recipes)
         return
-    if st.session_state.mode in {"creative", "sandbox"}:
+    mode = st.session_state.mode
+    if mode == "creative":
+        # 游戏在 Creative 模式关闭整个任务系统（含 Sky Whisp）。
         theme.note(t("q.disabledMode"))
         _all_progress(doc, achievements, recipes)
         return
+    if mode == "sandbox":
+        # Sandbox 不加载当前/旧任务线，只可能加载 Sky Whisp；单独给分区入口。
+        theme.note(t("q.sandboxSkyNote"))
+        sections = (("sky", "q.tab.sky"), ("all", "q.tab.all"))
+        ids = [sid for sid, _ in sections]
+        labels = {sid: t(key) for sid, key in sections}
+        picked = st.segmented_control(
+            t("q.section"), ids, default=ids[0], key="q_section_sandbox",
+            format_func=lambda sid: labels[sid], label_visibility="collapsed") or ids[0]
+        _section(doc, catalog, line, picked, achievements, recipes)
+        return
 
     # 只渲染当前分区：st.tabs 会把所有标签页的正文都执行一遍，
-    # 四个区加起来有 5 个表格和多份计划，用户却只看其中一个。
+    # 多个区加起来有 5 个表格和多份计划，用户却只看其中一个。
     if line == "old":
-        sections = (("chain", "q.tab.chain"), ("side", "q.tab.side"), ("all", "q.tab.all"))
+        sections = (("chain", "q.tab.chain"), ("side", "q.tab.side"),
+                    ("sky", "q.tab.sky"), ("all", "q.tab.all"))
     else:
         sections = (("main", "q.tab.main"), ("side", "q.tab.side"),
-                    ("daily", "q.tab.daily"), ("all", "q.tab.all"))
+                    ("daily", "q.tab.daily"), ("sky", "q.tab.sky"),
+                    ("all", "q.tab.all"))
     ids = [sid for sid, _ in sections]
     labels = {sid: t(key) for sid, key in sections}
     picked = st.segmented_control(
@@ -96,6 +111,8 @@ def _section(doc: SaveDoc, catalog: gamedata.Catalog, line: str, picked: str,
         _side(doc, catalog, line)
     elif picked == "daily":
         _daily(doc, catalog)
+    elif picked == "sky":
+        _skywhisp(doc, catalog)
     else:
         _all_progress(doc, achievements, recipes)
 
@@ -178,6 +195,7 @@ def _mainline(doc: SaveDoc, catalog: gamedata.Catalog) -> None:
     st.caption(t("q.mainHint", n=len(chain)))
     stage = st.slider(t("q.mainStage"), 0, len(chain), value=actual,
                       key=f"q_main_stage_{doc.widget_id}")
+    ending = "#end"
     if stage < len(chain):
         current = chain[stage]
         st.markdown(f"**{stage} / {len(chain)} · {questops.quest_name(current, lang())}**")
@@ -190,15 +208,23 @@ def _mainline(doc: SaveDoc, catalog: gamedata.Catalog) -> None:
     else:
         step = "#end"
         st.markdown(f"**{len(chain)} / {len(chain)} · {t('q.mainComplete')}**")
+        stored_ending = doc.get(f"Quest: {chain[-1].title}")
+        default_ending = stored_ending if stored_ending in {"#end", "#end_dark_side"} else "#end"
+        ending = st.segmented_control(
+            t("q.mainEnding"), ["#end", "#end_dark_side"], default=default_ending,
+            format_func=lambda value: t(
+                "q.mainEnding.dark" if value == "#end_dark_side" else "q.mainEnding.guardian"),
+            key=f"q_main_ending_{doc.widget_id}", help=t("q.mainEndingHint")) or default_ending
     sync_recipes = st.toggle(t("q.syncRecipes"), key=f"q_sync_recipes_{doc.widget_id}",
                              help=t("q.syncRecipesHint"))
     optional_mode = st.segmented_control(
-        t("q.optionalMode"), ["available", "completed"], default="available",
+        t("q.optionalMode"), ["minimal", "available", "completed", "keep"],
+        default="minimal",
         format_func=lambda mode: t(f"q.optional.{mode}"),
-        key=f"q_optional_mode_{doc.widget_id}", help=t("q.optionalHint")) or "available"
+        key=f"q_optional_mode_{doc.widget_id}", help=t("q.optionalHint")) or "minimal"
     plan = questops.build_mainline_plan(
         doc, chain, stage, step, catalog=catalog,
-        sync_recipes=sync_recipes, optional_mode=optional_mode)
+        sync_recipes=sync_recipes, optional_mode=optional_mode, ending=ending)
     st.caption(t("q.planCounts", add=plan.added, mod=plan.modified, rem=plan.removed))
     side_mandatory = plan.metrics.get("side_mandatory", {})
     side_optional = plan.metrics.get("side_optional", {})
@@ -214,7 +240,7 @@ def _mainline(doc: SaveDoc, catalog: gamedata.Catalog) -> None:
         C.change_table(plan.changes, limit=100)
         stage_rows = []
         for index, (quest, target) in enumerate(
-                questops.mainline_targets(chain, stage, step)):
+                questops.mainline_targets(chain, stage, step, ending=ending)):
             stage_rows.append({t("q.stage"): index + 1,
                                t("q.quest"): questops.quest_name(quest, lang()),
                                t("q.targetStep"): target})
@@ -287,10 +313,11 @@ def _side(doc: SaveDoc, catalog: gamedata.Catalog, line: str) -> None:
     title = next((key for key, value in labels.items() if value == choice),
                  narrowed[0].title)
     quest = defs[title]
-    _quest_detail(doc, quest, line)
+    _quest_detail(doc, catalog, quest, line)
 
 
-def _quest_detail(doc: SaveDoc, quest: gamedata.QuestDef, line: str) -> None:
+def _quest_detail(doc: SaveDoc, catalog: gamedata.Catalog,
+                  quest: gamedata.QuestDef, line: str) -> None:
     key = schema.quest_key(line, "quest", quest.title)
     current = doc.get(key, "#start")
     deps = [dep for dep in quest.deps if dep]
@@ -454,6 +481,179 @@ def _daily(doc: SaveDoc, catalog: gamedata.Catalog) -> None:
         st.toast(t("q.applied", n=len(plan.changes)))
         st.rerun()
     theme.note(t("q.dailyNote"))
+
+
+# --------------------------------------------------------------------------- #
+# Sky Whisp（14.6 Skyblock 任务线，当前/旧任务线均可加载）
+# --------------------------------------------------------------------------- #
+
+def _sky_step_label(quest: gamedata.QuestDef, step: str) -> str:
+    if questops.is_biome_step(quest, step):
+        return f"{step} · {t('q.sky.biomeTag')}"
+    return step
+
+
+def _skywhisp(doc: SaveDoc, catalog: gamedata.Catalog) -> None:
+    chain = questops.skyblock_chain(catalog)
+    if not chain:
+        st.caption(t("c.none_yet"))
+        return
+    theme.note(t("q.sky.worldNote"))
+    theme.note(t("q.sky.biomeHint"))
+    if not any(f"Quest: {quest.title}" in doc.values for quest in chain):
+        theme.warnbox(t("q.sky.noKeys"))
+
+    done = sum(1 for quest in chain
+               if questops.is_done(doc.get(f"Quest: {quest.title}", "#start")))
+    start = sum(1 for quest in chain
+                if doc.get(f"Quest: {quest.title}", "#start") in (None, "", "#start"))
+    st.caption(t("q.line.stats", total=len(chain), done=done,
+                 active=len(chain) - done - start, start=start))
+    _sky_preset(doc, catalog, chain)
+    _sky_single(doc, catalog, chain)
+
+
+def _sky_preset(doc: SaveDoc, catalog: gamedata.Catalog,
+                chain: list[gamedata.QuestDef]) -> None:
+    st.markdown('<div class="bs-cat">' + t("q.sky.stageTitle") + "</div>",
+                unsafe_allow_html=True)
+    actual = questops.current_skyblock_stage(doc, chain)
+    later = questops.skyblock_completed_after_gap(doc, chain)
+    if later:
+        theme.warnbox(t("q.sky.gap", names=", ".join(later)))
+
+    stage = st.slider(t("q.sky.stage"), 0, len(chain), value=actual,
+                      key=f"q_sky_stage_{doc.widget_id}")
+    current: gamedata.QuestDef | None = None
+    step = "#end"
+    if stage < len(chain):
+        current = chain[stage]
+        st.markdown(f"**{stage + 1} / {len(chain)} · "
+                    f"{questops.quest_name(current, lang())}**")
+        steps = questops.skyblock_steps(current)
+        stored = doc.get(f"Quest: {current.title}")
+        default = stored if stage == actual and stored in steps else "#start"
+        step = st.selectbox(
+            t("q.sky.step"), steps,
+            index=steps.index(default) if default in steps else 0,
+            format_func=lambda value: _sky_step_label(current, value),
+            key=f"q_sky_step_{doc.widget_id}_{stage}")
+        if questops.is_biome_step(current, step):
+            theme.warnbox(t("q.sky.biomeStepHint"))
+    else:
+        st.markdown(f"**{len(chain)} / {len(chain)} · {t('q.sky.allDone')}**")
+
+    sync_recipes = st.toggle(t("q.sky.syncRecipes"),
+                             key=f"q_sky_sync_recipes_{doc.widget_id}",
+                             help=t("q.sky.syncRecipesHint"))
+    plan = questops.build_skyblock_plan(
+        doc, chain, stage, step, catalog=catalog, sync_recipes=sync_recipes)
+    st.caption(t("q.planCounts", add=plan.added, mod=plan.modified, rem=plan.removed))
+    if sync_recipes:
+        st.caption(t("q.recipeSummary", recipes=plan.metrics["recipes_changed"]))
+
+    with st.expander(t("q.sky.showPlan")):
+        C.change_table(plan.changes, limit=100)
+        rows = []
+        for index, (quest, target) in enumerate(
+                questops.skyblock_targets(chain, stage, step)):
+            target_label = _sky_step_label(quest, target)
+            rows.append({
+                t("q.stage"): index + 1,
+                t("q.quest"): questops.quest_name(quest, lang()),
+                t("q.current"): display_value(
+                    doc.get(f"Quest: {quest.title}", "#start")),
+                t("q.targetStep"): target_label,
+            })
+        st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch",
+                     height=min(80 + 30 * len(rows), 420))
+
+    theme.note(t("q.sky.mainNote"))
+    if st.button(t("q.sky.apply"), type="primary", width="stretch",
+                 key=f"q_sky_apply_{doc.widget_id}",
+                 disabled=not st.session_state.editable):
+        questops.apply_plan(doc, plan)
+        st.toast(t("q.applied", n=len(plan.changes)))
+        st.rerun()
+
+
+def _sky_single(doc: SaveDoc, catalog: gamedata.Catalog,
+                chain: list[gamedata.QuestDef]) -> None:
+    st.markdown('<div class="bs-cat">' + t("q.sky.singleTitle") + "</div>",
+                unsafe_allow_html=True)
+    labels = {}
+    for quest in chain:
+        step = doc.get(f"Quest: {quest.title}", "#start")
+        labels[quest.title] = (
+            f"{questops.quest_name(quest, lang())} — "
+            f"{t(f'q.{_quest_state(step)}')}")
+    choice = st.selectbox(t("q.sky.pick"), list(labels.values()),
+                          key=f"q_sky_pick_{doc.widget_id}")
+    title = next((key for key, value in labels.items() if value == choice),
+                 chain[0].title)
+    quest = next(q for q in chain if q.title == title)
+    key = f"Quest: {quest.title}"
+    current = doc.get(key, "#start")
+    deps = [dep for dep in quest.deps if dep]
+    prereq = ", ".join(deps) if deps else t("q.prereqNone")
+    st.markdown(f"**{questops.quest_name(quest, lang())}**")
+    st.caption(f"{t('q.npc')} {quest.npc} · {t('q.prereq')}: {prereq} · "
+               f"{t('q.current')}: {display_value(current)}")
+    if deps and not all(questops.is_done(doc.get(f"Quest: {dep}", "#start"))
+                        for dep in deps):
+        theme.warnbox(t("q.prereqWarn"))
+    if quest.biome_steps:
+        theme.note(t("q.sky.biomeSteps", steps=", ".join(quest.biome_steps)))
+
+    action_steps = [s for s in questops.skyblock_steps(quest)
+                    if s not in {"#start", "#end", "#end_dark_side"}]
+    states = ["start"] + (["active"] if action_steps else []) + ["done"]
+    state = _quest_state(current)
+    default = state if state in states else "start"
+    status = st.segmented_control(
+        t("q.status"), states, default=default,
+        format_func=lambda value: t(f"q.{value}"),
+        key=f"q_sky_status_{quest.title}_{doc.widget_id}") or default
+
+    step = "#start"
+    if status == "active":
+        stored = current if current in action_steps else action_steps[0]
+        step = st.selectbox(
+            t("q.step"), action_steps,
+            index=action_steps.index(stored) if stored in action_steps else 0,
+            format_func=lambda value: _sky_step_label(quest, value),
+            key=f"q_sky_single_step_{quest.title}_{doc.widget_id}")
+        if questops.is_biome_step(quest, step):
+            theme.warnbox(t("q.sky.biomeStepHint"))
+        else:
+            targets = questops.step_targets(quest, step)
+            st.caption(t("q.targets"))
+            if targets:
+                st.markdown(" ".join(
+                    theme.badge(t("q.targetKill", name=name, count=count), "mute")
+                    for name, count in targets), unsafe_allow_html=True)
+            else:
+                st.caption(t("q.noTargets"))
+    elif status == "done":
+        endings = [e for e in ("#end", "#end_dark_side") if e in quest.steps]
+        if len(endings) > 1:
+            step = st.selectbox(
+                t("q.ending"), endings,
+                key=f"q_sky_end_{quest.title}_{doc.widget_id}")
+        else:
+            step = "#end"
+
+    plan = questops.build_quest_plan(doc, quest, step)
+    st.caption(t("q.planCounts", add=plan.added, mod=plan.modified, rem=plan.removed))
+    with st.expander(t("q.showPlan")):
+        C.change_table(plan.changes, limit=100)
+    if st.button(t("q.applySide"), type="primary",
+                 disabled=not st.session_state.editable,
+                 key=f"q_sky_apply_single_{quest.title}_{doc.widget_id}"):
+        questops.apply_plan(doc, plan)
+        st.toast(t("q.applied", n=len(plan.changes)))
+        st.rerun()
+    theme.note(t("q.sideNote"))
 
 
 # --------------------------------------------------------------------------- #

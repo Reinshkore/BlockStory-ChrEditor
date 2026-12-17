@@ -170,22 +170,29 @@ def _put(work: dict[str, Any], key: str, value: Any) -> None:
 
 
 def mainline_targets(chain: list[QuestDef], stage: int,
-                     step: str | None = None) -> list[tuple[QuestDef, str]]:
+                     step: str | None = None, *,
+                     ending: str = "#end") -> list[tuple[QuestDef, str]]:
     """阶段 ``stage`` 下每个主线任务的目标步骤。
 
     ``stage`` 是「当前主线任务」的下标：前面的各环按下一环的依赖要求交棒（不一定
     ``#end``，例如 Dragon Lord 停在 ``betray`` 才能让 Dragon Boots 可接取）；
     第 ``stage`` 环取选择（默认 ``#start``），再往后 ``#start``；``stage == len(chain)``
-    表示全部完成。
+    表示全部完成，此时最后一环写 ``ending``（``#end`` 守护结局或
+    ``#end_dark_side`` 黑暗结局），其余各环 ``#end``。
     """
     total = len(chain)
     stage = max(0, min(int(stage), total))
     current = chain[stage] if stage < total else None
     raw = step if isinstance(step, str) and step else "#start"
     chosen = raw if current is not None and raw in valid_steps(current) else "#start"
+    final_ending = ending if ending in {"#end", "#end_dark_side"} else "#end"
+    if chain and final_ending not in valid_steps(chain[-1]):
+        final_ending = "#end"
     out: list[tuple[QuestDef, str]] = []
     for index, quest in enumerate(chain):
-        if stage == total or index < stage - 1:
+        if stage == total:
+            target = final_ending if index == len(chain) - 1 else "#end"
+        elif index < stage - 1:
             target = "#end"
         elif index == stage - 1:
             if chosen == "#start":
@@ -336,7 +343,8 @@ def _passed(dep_quest: QuestDef, state: Any, need: str) -> bool:
 
 def _plan_side_targets(chain: list[QuestDef], catalog: Catalog,
                        targets: list[tuple[QuestDef, str]],
-                       optional_mode: str) -> dict[str, Any]:
+                       optional_mode: str,
+                       base_values: dict[str, Any]) -> dict[str, Any]:
     """根据主线目标状态，算出必做支线与可选支线的目标步骤。
 
     * 必做支线：主线步骤的门控条件要求的支线及其前置闭包。
@@ -346,14 +354,18 @@ def _plan_side_targets(chain: list[QuestDef], catalog: Catalog,
         写到 ``wizard``），保证主线可以继续推进；
       - 门控还在后面：保持 ``#start``（未解锁，不提前完成）。
     * 可选支线（依赖能追溯到主线或必做支线，但不阻塞主线）：
+      - ``minimal``（默认）：不改动已解锁/未受回退影响的可选支线；只有因主线
+        回退而不再满足解锁条件、却又不是 ``#start`` 的可选支线才重置为 ``#start``。
+      - ``keep``：完全不动任何可选支线键。
       - ``available``：``#start``；若主线已经越过其精确步骤依赖且它会由过场
         触发，则写到第一个可执行步骤，避免游戏加载后因依赖不符而无法接取；
-      - ``completed``：到当前阶段已经解锁的可选支线全部 ``#end``（含可选支线
+      - ``completed``：到当前阶段已经解锁的可选支线全部完成（含可选支线
         之间的前置闭包），尚未解锁的保持 ``#start``。
     """
     chain_titles = {quest.title for quest in chain}
     target_map = {quest.title: target for quest, target in targets}
     mandatory, optional = mainline_side_sets(chain, catalog)
+    optional_set = set(optional)
     entries = _gate_entries(chain, catalog)
 
     planned: dict[str, str] = {quest.title: target for quest, target in targets}
@@ -427,7 +439,50 @@ def _plan_side_targets(chain: list[QuestDef], catalog: Catalog,
     }
     planned.update(mandatory_targets)
 
-    if optional_mode == "completed":
+    def current_state(title: str) -> str:
+        state = base_values.get(f"Quest: {title}", "#start")
+        return "#start" if state in (None, "") else str(state)
+
+    if optional_mode == "keep":
+        optional_targets: dict[str, str] = {}
+    elif optional_mode == "minimal":
+        # 最小变动：按单调进度（已到达/越过所需步骤）判断哪些可选支线仍然解锁。
+        # 只有因主线回退而不再可达、且当前不是 #start 的可选支线才强制回到 #start；
+        # 其余可选支线的状态、计数与顺序完全保留。
+        reachable: set[str] = set()
+        changed = True
+        while changed:
+            changed = False
+            for title in optional:
+                if title in reachable:
+                    continue
+                quest = catalog.quests[title]
+                ready = True
+                for index, dep in enumerate(quest.deps):
+                    need = quest.dep_steps[index] if index < len(quest.dep_steps) else "#end"
+                    dep_quest = catalog.quests.get(dep)
+                    if dep in target_map:
+                        state = target_map[dep]
+                    elif dep in mandatory_targets:
+                        state = mandatory_targets[dep]
+                    elif dep in optional_set:
+                        if dep not in reachable:
+                            ready = False
+                            break
+                        state = current_state(dep)
+                    else:
+                        state = current_state(dep)
+                    if dep_quest is None or not _passed(dep_quest, state, need):
+                        ready = False
+                        break
+                if ready:
+                    reachable.add(title)
+                    changed = True
+        optional_targets = {
+            title: "#start" for title in optional
+            if title not in reachable and current_state(title) != "#start"
+        }
+    elif optional_mode == "completed":
         done_optional: set[str] = set()
         changed = True
         while changed:
@@ -492,14 +547,21 @@ def _plan_side_targets(chain: list[QuestDef], catalog: Catalog,
 def build_mainline_plan(doc: SaveDoc, chain: list[QuestDef], stage: int,
                         step: str | None = None, *, catalog: Catalog | None = None,
                         sync_recipes: bool = False,
-                        optional_mode: str = "available") -> QuestPlan:
-    """调主线到阶段 ``stage``；必做支线随阶段联动，可选支线按 ``optional_mode`` 设置。"""
+                        optional_mode: str = "minimal",
+                        ending: str = "#end") -> QuestPlan:
+    """调主线到阶段 ``stage``；必做支线随阶段联动，可选支线按 ``optional_mode`` 设置。
+
+    ``stage == len(chain)`` 时，``ending`` 选择最后一环的终局：
+    ``#end``（守护结局）或 ``#end_dark_side``（黑暗结局）。
+    """
     if not chain:
         raise ValueError("mainline unavailable")
-    if optional_mode not in {"available", "completed"}:
+    if optional_mode not in {"minimal", "available", "completed", "keep"}:
         raise ValueError(f"unknown optional_mode: {optional_mode}")
+    if ending not in {"#end", "#end_dark_side"}:
+        raise ValueError(f"unknown ending: {ending}")
     stage = max(0, min(int(stage), len(chain)))
-    targets = mainline_targets(chain, stage, step)
+    targets = mainline_targets(chain, stage, step, ending=ending)
     work = dict(doc.values)
     for quest, target in targets:
         _clear_step_progress(work, quest.title)
@@ -509,10 +571,11 @@ def build_mainline_plan(doc: SaveDoc, chain: list[QuestDef], stage: int,
         "stage": stage, "total": len(chain),
         "current": chain[stage].title if stage < len(chain) else "",
         "step": step or ("#end" if stage == len(chain) else "#start"),
+        "ending": ending if stage == len(chain) else "",
         "recipes_changed": 0, "side_mandatory": {}, "side_optional": {},
     }
     if catalog:
-        side = _plan_side_targets(chain, catalog, targets, optional_mode)
+        side = _plan_side_targets(chain, catalog, targets, optional_mode, work)
         metrics["side_mandatory"] = side["mandatory"]
         metrics["side_optional"] = side["optional"]
         for title, target in side["targets"].items():
@@ -524,6 +587,115 @@ def build_mainline_plan(doc: SaveDoc, chain: list[QuestDef], stage: int,
     if sync_recipes:
         metrics["recipes_changed"] = _sync_mainline_recipes(work, chain, catalog)
     return _make_plan(doc, work, "mainline", metrics)
+
+
+# --------------------------------------------------------------------------- #
+# Sky Whisp（14.6 Skyblock 专属线性任务线）
+# --------------------------------------------------------------------------- #
+
+def skyblock_chain(catalog: Catalog) -> list[QuestDef]:
+    """按依赖顺序返回 Sky Whisp 任务；14.6 为 33 环单链。"""
+    defs = catalog.skyblock_quests
+    if not defs:
+        return []
+    children: dict[str, list[str]] = {title: [] for title in defs}
+    roots: list[str] = []
+    for title, quest in defs.items():
+        linked = [dep for dep in quest.deps if dep in defs]
+        if linked:
+            for dep in linked:
+                children[dep].append(title)
+        else:
+            roots.append(title)
+    if len(roots) != 1:
+        return []
+    chain: list[QuestDef] = []
+    seen: set[str] = set()
+    node = roots[0]
+    while node and node not in seen:
+        seen.add(node)
+        chain.append(defs[node])
+        kids = children.get(node, [])
+        node = kids[0] if len(kids) == 1 else ""
+    return chain if len(chain) == len(defs) else []
+
+
+def skyblock_steps(quest: QuestDef) -> list[str]:
+    """Sky Whisp 可选步骤：#start、XML 步骤（含 `~end`）与 #end，不含暗面结局。"""
+    steps = _with_finish_steps(quest)
+    if "#end" not in steps:
+        steps.append("#end")
+    return steps
+
+
+def is_biome_step(quest: QuestDef, step: str | None) -> bool:
+    """该步骤是否由 `<biomestep>` / `<biome>` 目标驱动（进度在世界存档的群系数据里）。"""
+    if not isinstance(step, str) or not step:
+        return False
+    base = step[:-4] if step.endswith("~end") else step
+    return base in getattr(quest, "biome_steps", ())
+
+
+def skyblock_targets(chain: list[QuestDef], stage: int,
+                     step: str | None = None) -> list[tuple[QuestDef, str]]:
+    """``stage`` = 已完成的前置 Sky Whisp 任务数；当前任务选 ``step``。"""
+    total = len(chain)
+    stage = max(0, min(int(stage), total))
+    current = chain[stage] if stage < total else None
+    raw = step if isinstance(step, str) and step else "#start"
+    chosen = raw if current is not None and raw in skyblock_steps(current) else "#start"
+    out: list[tuple[QuestDef, str]] = []
+    for index, quest in enumerate(chain):
+        if stage == total or index < stage:
+            target = "#end"
+        elif index == stage:
+            target = chosen
+        else:
+            target = "#start"
+        out.append((quest, target))
+    return out
+
+
+def current_skyblock_stage(doc: SaveDoc, chain: list[QuestDef]) -> int:
+    """第一个尚未完成的 Sky Whisp 任务下标；全部完成等于链长。"""
+    for index, quest in enumerate(chain):
+        if not _is_done(doc.values.get(f"Quest: {quest.title}", "#start")):
+            return index
+    return len(chain)
+
+
+def skyblock_completed_after_gap(doc: SaveDoc, chain: list[QuestDef]) -> list[str]:
+    """首个未完成 Sky Whisp 任务之后却已结束的任务（非连续进度）。"""
+    stage = current_skyblock_stage(doc, chain)
+    return [quest.title for quest in chain[stage + 1:]
+            if _is_done(doc.values.get(f"Quest: {quest.title}", "#start"))]
+
+
+def build_skyblock_plan(doc: SaveDoc, chain: list[QuestDef], stage: int,
+                        step: str | None = None, *,
+                        catalog: Catalog | None = None,
+                        sync_recipes: bool = False) -> QuestPlan:
+    """把 Sky Whisp 任务线设到第 ``stage`` 个任务；前置全部 #end，后续 #start。"""
+    if not chain:
+        raise ValueError("skyblock chain unavailable")
+    stage = max(0, min(int(stage), len(chain)))
+    targets = skyblock_targets(chain, stage, step)
+    work = dict(doc.values)
+    for quest, target in targets:
+        _clear_step_progress(work, quest.title)
+        if target == "#start":
+            work.pop(f"Quest Complete: {quest.title}", None)
+            work.pop(f"Daily: {quest.title}", None)
+        _put(work, f"Quest: {quest.title}", target)
+    metrics: dict[str, Any] = {
+        "stage": stage, "total": len(chain),
+        "current": chain[stage].title if stage < len(chain) else "",
+        "step": step or ("#end" if stage == len(chain) else "#start"),
+        "recipes_changed": 0,
+    }
+    if sync_recipes:
+        metrics["recipes_changed"] = _sync_mainline_recipes(work, chain, catalog)
+    return _make_plan(doc, work, "skyblock", metrics)
 
 
 def _recipe_keys(recipe: str) -> list[str]:
